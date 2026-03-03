@@ -1,0 +1,147 @@
+Table branch {
+    id integer [primary key]
+    name varchar(100)
+    address varchar(255)
+    phone varchar(20)
+}
+
+Table position {
+    id integer [primary key]
+    title varchar(100)
+    base_salary numeric(10, 2)
+}
+
+Table employee {
+    id integer [primary key]
+    first_name varchar(50)
+    last_name varchar(50)
+    phone varchar(20)
+    position_id integer [ref: > position.id]
+}
+
+Table employee_branch {
+    employee_id integer [ref: > employee.id]
+    branch_id integer [ref: > branch.id]
+    indexes {
+        (employee_id, branch_id) [pk]
+        }
+}
+
+Table patient {
+    id integer [primary key]
+    first_name varchar(50)
+    last_name varchar(50)
+    phone varchar(20)
+    birth_date date
+}
+
+Table appointment_status {
+    id integer [primary key]
+    name varchar(50)
+}
+
+Table appointment {
+    id integer [primary key]
+    patient_id integer [ref: > patient.id]
+    employee_id integer [ref: > employee.id]
+    branch_id integer [ref: > branch.id]
+    status_id integer [ref: > appointment_status.id]
+    scheduled_time timestamp
+}
+
+Table medical_record {
+    id integer [primary key]
+    appointment_id integer [ref: - appointment.id]
+    complaints text
+    diagnosis text
+    treatment_notes text
+}
+
+Table service_category {
+    id integer [primary key]
+    name varchar(100)
+}
+
+Table service {
+    id integer [primary key]
+    category_id integer [ref: > service_category.id]
+    name varchar(150)
+    description text
+}
+
+Table service_price_history{
+    id integer [primary key]
+    service_id integer [ref: > service.id]
+    price numeric(10, 2)
+    start_date date
+    end_date date
+}
+
+Table invoice {
+    id integer [primary key]
+    appointment_id integer [ref: - appointment.id]
+    issue_date timestamp
+    total_amount numeric(10, 2)
+    is_paid boolean
+}
+
+Table invoice_item {
+    id integer [primary key]
+    invoice_id integer [ref: > invoice.id]
+    service_id integer [ref: > service.id]
+    fixed_price numeric(10, 2)
+    quantity integer
+}
+
+Table supplier {
+    id integer [primary key]
+    name varchar(150)
+    contact_info varchar(255)
+}
+
+Table consumable {
+    id integer [primary key]
+    name varchar(150)
+    unit varchar(20)
+}
+
+Table supply_order {
+    id integer [primary key]
+    supplier_id integer [ref: > supplier.id]
+    branch_id integer [ref: > branch.id]
+    order_date date
+    status varchar(50)
+}
+
+Table supply_order_item {
+    id integer [primary key]
+    supply_order_id integer [ref: > supply_order.id]
+    consumable_id integer [ref: > consumable.id]
+    quantity integer
+    price_per_unit numeric(10, 2)
+}
+
+Table inventory {
+    branch_id integer [ref: > branch.id]
+    consumable_id integer [ref: > consumable.id]
+    quantity integer
+    indexes {
+        (branch_id, consumable_id) [pk]
+        }
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
