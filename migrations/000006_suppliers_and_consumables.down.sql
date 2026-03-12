@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS consumable;
+DROP TABLE IF EXISTS supplier;

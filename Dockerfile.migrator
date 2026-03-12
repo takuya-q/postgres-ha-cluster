@@ -1,0 +1,8 @@
+FROM golang:1.24-alpine AS builder
+RUN go install github.com/realkarych/seqwall@latest
+FROM migrate/migrate:v4.17.0
+RUN apk add --no-cache bash postgresql-client
+COPY --from=builder /go/bin/seqwall /usr/local/bin/seqwall
+COPY scripts/ /scripts/
+RUN chmod +x /scripts/*.sh
+ENTRYPOINT ["/scripts/entrypoint.sh"]
