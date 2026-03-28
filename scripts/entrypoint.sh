@@ -4,6 +4,8 @@ export  MAIN_DB_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${
 export TEST_DB_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}_test?sslmode=disable"
 PGPASSWORD=${POSTGRES_PASSWORD} psql -h db -U ${POSTGRES_USER} -d postgres -c "DROP DATABASE IF EXISTS ${POSTGRES_DB}_test;"
 PGPASSWORD=${POSTGRES_PASSWORD} psql -h db -U ${POSTGRES_USER} -d postgres -c "CREATE DATABASE ${POSTGRES_DB}_test;"
+PGPASSWORD=${POSTGRES_PASSWORD} psql -h db -U ${POSTGRES_USER} -d postgres -c "CREATE USER postgres_exporter WITH PASSWORD '12345';" || true
+PGPASSWORD=${POSTGRES_PASSWORD} psql -h db -U ${POSTGRES_USER} -d postgres -c "GRANT pg_monitor TO postgres_exporter;"
 seqwall staircase \
   --postgres-url "$TEST_DB_URL" \
   --migrations-path /migrations \
