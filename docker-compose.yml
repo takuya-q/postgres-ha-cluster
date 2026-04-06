@@ -12,7 +12,7 @@ services:
     volumes:
       - ./data/postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}" ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -60,3 +60,84 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards
     depends_on:
       - prometheus
+  minio:
+    image: minio/minio:latest
+    container_name: dental_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_PROMETHEUS_AUTH_TYPE: "public"
+    ports:
+      - "9000:9000"
+      - "9005:9001"
+    volumes:
+      - ./data/minio:/data
+  minio-init:
+    image: minio/mc:latest
+    container_name: dental_minio_init
+    depends_on:
+      - minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      BUCKET_BACKUP_NAME: ${BUCKET_BACKUP_NAME}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        until mc alias set myminio http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD}; do
+          sleep 2
+        done
+        mc mb myminio/$${BUCKET_BACKUP_NAME} || true
+        cat <<EOF > /tmp/policy.json
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Action": [
+                "s3:PutObject",
+                "s3:DeleteObject",
+                "s3:ListBucket",
+                "s3:GetObject",
+                "s3:GetBucketLocation"
+              ],
+              "Effect": "Allow",
+              "Resource": [
+                "arn:aws:s3:::$${BUCKET_BACKUP_NAME}",
+                "arn:aws:s3:::$${BUCKET_BACKUP_NAME}/*"
+              ]
+            }
+          ]
+        }
+        EOF
+        # Сносим старую кривую политику и ставим новую
+        mc admin policy rm myminio backup_policy || true
+        mc admin policy create myminio backup_policy /tmp/policy.json
+        mc admin user add myminio backup_user backup_password || true
+        mc admin policy attach myminio backup_policy --user backup_user
+  pushgateway:
+    image: prom/pushgateway:latest
+    container_name: dental_pushgateway
+    restart: unless-stopped
+    ports:
+      - "9091:9091"
+  backup-worker:
+    build:
+      context: ./scripts/backup
+      dockerfile: Dockerfile
+    container_name: dental_backup_worker
+    restart: unless-stopped
+    depends_on:
+      - db
+      - minio
+      - pushgateway
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_HOST: db
+      BUCKET_BACKUP_NAME: ${BUCKET_BACKUP_NAME}
+      BACKUP_INTERVAL: ${BACKUP_INTERVAL}
+      BACKUP_RETENTION_COUNT: ${BACKUP_RETENTION_COUNT}

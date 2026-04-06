@@ -7,3 +7,11 @@ scrape_configs:
   - job_name: 'postgres'
     static_configs:
     - targets: ['exporter:9187']
+  - job_name: 'pushgateway'
+    honor_labels: true
+    static_configs:
+      - targets: ['pushgateway:9091']
+  - job_name: 'minio'
+    metrics_path: '/minio/v2/metrics/cluster'
+    static_configs:
+      - targets: ['minio:9000']
