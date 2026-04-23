@@ -1,0 +1,39 @@
+scope: dental_cluster
+namespace: /db/
+name: "${PATRONI_NAME}"
+etcd:
+  host: etcd:2379
+restapi:
+  listen: "0.0.0.0:8008"
+  connect_address: "${PATRONI_NAME}:8008"
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+
+    postgresql:
+      parameters:
+        wal_level: replica
+        max_wal_senders: 10
+        max_replication_slots: 10
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+    - username: dental_admin
+  post_init: /usr/local/bin/init.sh
+postgresql:
+  listen: "0.0.0.0:5432"
+  connect_address: "${PATRONI_NAME}:5432"
+  data_dir: /var/lib/postgresql/data/pgdata
+  authentication:
+    superuser:
+      username: dental_admin
+      password: dental_pass
+    replication:
+      username: dental_admin
+      password: dental_pass
+  pg_hba:
+    - local all all trust
+    - host all all 0.0.0.0/0 md5
+    - host replication all 0.0.0.0/0 md5

@@ -1,46 +1,39 @@
 services:
-  db:
-    image: postgres:16-alpine
-    container_name: dental_postgres
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-    ports:
-      - "${POSTGRES_PORT}:5432"
-    volumes:
-      - ./data/postgres:/var/lib/postgresql/data
-    healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}" ]
-      interval: 5s
-      timeout: 5s
-      retries: 5
   migrator:
     build:
       context: .
       dockerfile: Dockerfile.migrator
     container_name: dental_migrator
     depends_on:
-      db:
-        condition: service_healthy
+      haproxy:
+        condition: service_started
+      patroni1:
+        condition: service_started
     volumes:
       - ./migrations:/migrations
       - ./seeds:/seeds
     environment:
+      POSTGRES_HOST: haproxy
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_PORT: 5432
       MIGRATION_VERSION: ${MIGRATION_VERSION}
+    entrypoint: >
+      sh -c "until nc -z haproxy 5432; do echo 'Waiting for HAProxy...'; sleep 2; done;
+             echo 'HAProxy is up, starting migrations...';
+             /bin/bash /scripts/entrypoint.sh"
   exporter:
     image: prometheuscommunity/postgres-exporter:latest
     environment:
-      DATA_SOURCE_NAME: "postgresql://postgres_exporter:12345@db:5432/postgres?sslmode=disable"
+      DATA_SOURCE_NAME: "postgresql://postgres_exporter:12345@haproxy:5432/postgres?sslmode=disable"
     ports:
       - "9187:9187"
     depends_on:
-      - db
+      haproxy:
+        condition: service_started
+      patroni1:
+        condition: service_healthy
   prometheus:
     image: prom/prometheus:latest
     ports:
@@ -112,7 +105,6 @@ services:
           ]
         }
         EOF
-        # Сносим старую кривую политику и ставим новую
         mc admin policy rm myminio backup_policy || true
         mc admin policy create myminio backup_policy /tmp/policy.json
         mc admin user add myminio backup_user backup_password || true
@@ -130,14 +122,88 @@ services:
     container_name: dental_backup_worker
     restart: unless-stopped
     depends_on:
-      - db
+      - haproxy
       - minio
       - pushgateway
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_HOST: db
+      POSTGRES_HOST: haproxy
       BUCKET_BACKUP_NAME: ${BUCKET_BACKUP_NAME}
       BACKUP_INTERVAL: ${BACKUP_INTERVAL}
       BACKUP_RETENTION_COUNT: ${BACKUP_RETENTION_COUNT}
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.9
+    container_name: dental_etcd
+    environment:
+      - ETCD_ALLOW_NONE_AUTHENTICATION=yes
+      - ETCD_ENABLE_V2=true
+    command: >
+      /usr/local/bin/etcd --name etcd --initial-advertise-peer-urls http://etcd:2380 --listen-peer-urls http://0.0.0.0:2380 --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://etcd:2379 --initial-cluster etcd=http://etcd:2380 --initial-cluster-state new
+
+  patroni1:
+    build:
+      context: ./postgres_ha
+      dockerfile: Dockerfile.patroni
+    container_name: dental_patroni1
+    environment:
+      - PATRONI_NAME=patroni1
+      - PATRONI_ETCD_HOST=etcd:2379
+      - PATRONI_RESTAPI_CONNECT_ADDRESS=patroni1:8008
+      - PATRONI_POSTGRESQL_CONNECT_ADDRESS=patroni1:5432
+      - PATRONI_POSTGRESQL_DATA_DIR=/var/lib/postgresql/data/pgdata
+      - PATRONI_SUPERUSER_USERNAME=${POSTGRES_USER}
+      - PATRONI_SUPERUSER_PASSWORD=${POSTGRES_PASSWORD}
+      - PATRONI_REPLICATION_USERNAME=${POSTGRES_USER}
+      - PATRONI_REPLICATION_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - patroni1_data:/var/lib/postgresql/data
+    depends_on:
+      - etcd
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8008/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  patroni2:
+    build:
+      context: ./postgres_ha
+      dockerfile: Dockerfile.patroni
+    container_name: dental_patroni2
+    environment:
+      - PATRONI_NAME=patroni2
+      - PATRONI_ETCD_HOST=etcd:2379
+      - PATRONI_RESTAPI_CONNECT_ADDRESS=patroni2:8008
+      - PATRONI_POSTGRESQL_CONNECT_ADDRESS=patroni2:5432
+      - PATRONI_POSTGRESQL_DATA_DIR=/var/lib/postgresql/data/pgdata
+      - PATRONI_SUPERUSER_USERNAME=${POSTGRES_USER}
+      - PATRONI_SUPERUSER_PASSWORD=${POSTGRES_PASSWORD}
+      - PATRONI_REPLICATION_USERNAME=${POSTGRES_USER}
+      - PATRONI_REPLICATION_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - patroni2_data:/var/lib/postgresql/data
+    depends_on:
+      - etcd
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8008/health" ]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  haproxy:
+    image: haproxy:2.4
+    container_name: dental_haproxy
+    volumes:
+      - ./postgres_ha/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "5432:5432"
+      - "7000:7000"
+    depends_on:
+      - patroni1
+      - patroni2
+volumes:
+  patroni1_data:
+  patroni2_data:
