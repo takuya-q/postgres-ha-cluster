@@ -1,0 +1,25 @@
+migration:
+  env_var: "MIGRATION_VERSION"
+  before_version: "7"
+  after_version: "9"
+
+setup:
+  command: "docker compose down -v && docker compose up -d etcd patroni1 patroni2 haproxy && docker compose run --rm -e SEED_COUNT=100 migrator"
+benchmark:
+  before_queries: queries_before.sql
+  after_queries: queries_after.sql
+  repeats: 3
+  warmup_iterations: 5
+  iterations: 200
+  concurrency: 4
+
+report:
+  description:
+    - query: get_patient_upcoming_appointments
+      what: "Добавление составного индекса на объемную таблицу appointment"
+      changes: "CREATE INDEX idx_appointment_patient_time..."
+      expected: "Устранение медленного Seq Scan, переход к Index Scan с фильтрацией по дате"
+    - query: branch_revenue_by_category
+      what: "Создание материализованного представления для OLAP-запроса (Сложная оптимизация)"
+      changes: "CREATE MATERIALIZED VIEW mv_branch_revenue AS ..."
+      expected: "Предварительная агрегация данных, исключение 6 тяжелых JOIN'ов в рантайме"

@@ -20,8 +20,9 @@ services:
       POSTGRES_PORT: 5432
       MIGRATION_VERSION: ${MIGRATION_VERSION}
     entrypoint: >
-      sh -c "until nc -z haproxy 5432; do echo 'Waiting for HAProxy...'; sleep 2; done;
-             echo 'HAProxy is up, starting migrations...';
+      sh -c "until pg_isready -h haproxy -p 5432 -U $${POSTGRES_USER}; do
+              sleep 2;
+             done;
              /bin/bash /scripts/entrypoint.sh"
   exporter:
     image: prometheuscommunity/postgres-exporter:latest
