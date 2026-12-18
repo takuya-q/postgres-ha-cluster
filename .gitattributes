@@ -1,0 +1,4 @@
+report.html linguist-generated=true
+monitoring/grafana/dashboards/*.json linguist-generated=true
+*.sql linguist-language=PLpgSQL
+Dockerfile.* linguist-language=Dockerfile
