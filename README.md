@@ -1,41 +1,98 @@
-## Предметная область
-Информационная система сети стоматологических клиник.
+# High-Availability PostgreSQL Cluster & Observability Platform
 
-## Функциональные требования
-Хранение данных о пациентах (контактная информация).
-Возможность администратору записывать пациентов на прием к конкретному врачу в клинику (определенный филиал).
-Возможность вести учет оказанных медицинских услуг в рамках каждого приема.
-Возможность формирования счета на оплату за услуги оказанные пациенту на приеме (приемах).
-Возможность отслеживания закупки расходных материалов у поставщика (поставщиков).
-Контроль за остатками расходных материалов на складе каждого филиала клиники.
+Production-style relational database infrastructure for a multi-branch healthcare ERP system, engineered around **3NF schema design**, **Patroni + etcd + HAProxy automated failover**, **S3-compatible backup automation (MinIO)**, **Prometheus/Grafana observability**, and **benchmark-driven SQL query optimization**.
 
-## Бизнес-правила
-Клиника может иметь некоторое количество филиалов.
-Сотрудник (роли врач или администратор) занимает определенную должность, но может работать в нескольких филлиалах.
-Прием привязан к конкретному врачу, пациенту и филиалу.
-Прием имеет статус (например ожидается, завершен, отменен).
-Цены за стоматологические услуги периодически меняются. 
-Фиксирование цены в прошлых чеках (до поднятия цен). 
-Необходимо хранить история изменения цен.
-Один прием может включать в себя несколько различных оказанных услуг. (Каждая услуга попадает в чек на отдельную позицию)
-Клиника закупает расходные материалы партиями у разных поставщиков.
-Один и тот же материал может закупаться у различных поставщиков по раздичным ценам.
-Каждый филиал имеет свой отдельный склад. (Система должна знать, сколько единиц определенного материала находится на соотвествующем складе филиала)
-Составление медицинской карты (проведенные услуги, диагноз) пациента.
+---
 
-## Описание модели и 3НФ
-База данных спроектирована вокруг визита пациента к врачу. 
-### Модуль структуры и персонала
-Управление сетью клиник. Включает в себя спавочник филиалов , должности, и самих сотрудников. А также с связью многие ко многим, так как сотрудиники могут работать в разных филиалах.
-### Модуль обслуживания пациентов
-Содержит базу пациентов, справочник статусов приема, расписание и записи на прием, журнал медицинских карт.
-### Модуль работы с финансами
-Содержит каталог услуг которые оказывает клиника, хранение истории изменения цен на услуги, а также выставление счетов пациентам.
-### Модуль отвечающий за склад
-Включает в себя данные о поставщиках, справочник расходников, историю заказов у поставщиков, текущие остатки материалов на складах конкретного склада филиала.
+## Architecture
 
-### 3НФ
-Вся схема приведена к третьей нормальной форме.
-Атрибуты атомарны, отсутствуют множественные значения в одном поле.
-Все таблицы имеют первичные ключи, для связи типа многие ко многим созданы связующие таблицы.
-Исключены транзитивные зависимости. Все неключевые атрибуты зависят только от первичного ключа!!
+```text
+                        +----------------------------+
+                        |   Clients / Applications   |
+                        +-------------+--------------+
+                                      | :5432
+                                      v
+                        +----------------------------+
+                        |          HAProxy           |
+                        |   Layer-7 Health Checks    |
+                        |    (GET /primary :8008)    |
+                        +-------------+--------------+
+                                      |
+                    +-----------------+-----------------+
+                    |                                   |
+                    v                                   v
+      +---------------------------+       +---------------------------+
+      |   Patroni Node 1 (5432)   |       |   Patroni Node 2 (5432)   |
+      |   PostgreSQL Primary      |------>|   PostgreSQL Sync/Async   |
+      +-------------+-------------+  WAL  +-------------+-------------+
+                    |                                   |
+                    +-----------------+-----------------+
+                                      |
+                                      v
+                        +----------------------------+
+                        |        etcd (v3.5)         |
+                        |   Distributed Consensus &  |
+                        |     Leader Lease Locks     |
+                        +----------------------------+
+
+   Observability & Backup Sidecars:
+   [HAProxy] ---> [Postgres Exporter] ---> [Prometheus] ---> [Grafana Dashboards]
+   [HAProxy] ---> [Cron Backup Worker] --> [MinIO (S3)] & [Prometheus Pushgateway]
+```
+
+---
+
+## Key Capabilities & Measured Results
+
+* **Automated High Availability (`~11s` RTO):** Dual-node PostgreSQL cluster managed by **Patroni** and **etcd** behind **HAProxy**. Under a simulated hard crash of the primary node (`docker stop`), leader election, replica promotion, and transparent client rerouting complete in **11–12 seconds** without manual intervention (see [FAILOVER.md](FAILOVER.md)).
+* **Benchmark-Driven SQL Optimization (`5.3x` QPS increase):**
+  * Replaced 6-table runtime OLAP joins (`branch_revenue_by_category`) with a pre-aggregated Materialized View (`mv_branch_revenue`), cutting **P95 latency by `4.3x` (`4.72 ms` -> `1.10 ms`)**, **P50 latency by `7.1x` (`3.79 ms` -> `0.54 ms`)**, and scaling throughput from **`950 QPS` to `5,052 QPS`** (`concurrency=4`, `200` iterations x `3` repeats).
+  * Eliminated full-table sequential scans (`Seq Scan` -> `Index Scan`) on `appointment` lookups via functional and composite B-Tree indexes (`idx_appointment_employee_date`, `idx_appointment_patient_time`), increasing throughput by **`+40%` (`3,667 QPS` -> `5,140 QPS`)**.
+* **Automated S3 Backups & Retention:** Scheduled `pg_dump` worker streams compressed backups into **MinIO** under least-privilege IAM bucket policies, enforces rolling retention (`BACKUP_RETENTION_COUNT`), and pushes job telemetry to **Prometheus Pushgateway**.
+* **Full-Stack Observability:** Pre-provisioned **Grafana** dashboards (`postgres.json`, `minio.json`, `backup.json`) scraping `postgres_exporter`, MinIO metrics, and backup Pushgateway series via **Prometheus**.
+* **Versioned Schema & Reproducible Seeding:** 9 reversible (`up`/`down`) SQL migrations implementing a strict **Third Normal Form (3NF)** domain model (multi-branch clinics, staff M:N assignments, visits, immutable historical invoice pricing, and per-branch inventory).
+
+---
+
+## Repository Structure
+
+```text
+├── docker-compose.yml          # Full 11-service HA, backup, and monitoring stack
+├── Dockerfile.migrator         # Schema migration & synthetic workload seeder image
+├── schema.dbml                 # Complete 3NF relational schema (DBML)
+├── migrations/                 # 000001..000009 reversible up/down SQL migrations
+├── seeds/                      # Parametric synthetic dataset generator
+├── postgres_ha/                # Patroni image, patroni.yml, and HAProxy L7 routing config
+├── scripts/                    # Automated S3 backup worker, restore script, entrypoint
+├── monitoring/                 # Prometheus config + provisioned Grafana dashboards
+├── pgcompare.yaml              # Automated before/after query benchmark specification
+├── queries_before.sql          # Baseline OLTP/OLAP SQL workload
+├── queries_after.sql           # Optimized SQL workload
+├── report.html                 # Interactive pgcompare execution plan & latency report
+└── FAILOVER.md                 # Incident log & RTO verification of primary node failure
+```
+
+---
+
+## Quick Start
+
+### 1. Configure Environment
+```bash
+cp .env.example .env
+```
+
+### 2. Launch Cluster, Backups & Monitoring
+```bash
+docker compose up -d --build
+```
+
+* **PostgreSQL (via HAProxy):** `localhost:5432`
+* **HAProxy Stats UI:** `http://localhost:7000`
+* **Grafana Dashboards:** `http://localhost:3000` (`admin` / `admin`)
+* **Prometheus:** `http://localhost:9090`
+* **MinIO Console:** `http://localhost:9005`
+
+### 3. Verify Cluster Topology
+```bash
+docker exec -it dental_patroni1 patronictl -c /etc/patroni/patroni.yml list
+```
